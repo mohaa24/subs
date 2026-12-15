@@ -534,11 +534,15 @@ export interface FundTransaction {
   paidByPhone?: string | null;
   paidByMembershipId?: string | null;
   description?: string | null;
+  reference?: string | null;
   memo?: string | null;
   receiptNumber?: string | null;
   journalEntryId?: string | null;
   reversedAt?: string | null;
+  reversedBy?: { email: string } | null;
   reversalReason?: string | null;
+  enteredBy?: string | null;
+  memberDetails?: string | null;
   createdAt: string;
   assetAccount?: AccountingAccount | null;
 }
@@ -611,6 +615,9 @@ export interface FundCollectionReceipt {
   receivedInto?: string | null;
   note?: string | null;
   collectedBy?: string | null;
+  receiptTitle?: string;
+  nameLabel?: string;
+  amountLabel?: string;
 }
 
 export interface CashTransactionReceipt {

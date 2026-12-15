@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { FormEvent, Fragment, useEffect, useMemo, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft, ArrowLeftRight, Banknote, BanknoteArrowDown, BanknoteArrowUp, CalendarDays, ChevronDown, Landmark, ReceiptText, RotateCcw, Undo2, X } from "lucide-react";
 import { Header } from "@/components/header";
@@ -9,6 +9,7 @@ import { Breadcrumb } from "@/components/breadcrumb";
 import { Button } from "@/components/ui/button";
 import { MetricTile, type MetricTileIntent } from "@/components/ui/metric-tile";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   Dialog,
   DialogContent,
@@ -258,7 +259,8 @@ export default function FundDetailPage() {
           paidByName: collection.paidByName,
           paidByPhone: collection.paidByPhone || null,
           paidByMembershipId: collection.paidByMembershipId || null,
-          memo: [collection.reference, collection.memo].filter(Boolean).join(" - ") || null,
+          reference: collection.reference || null,
+          memo: collection.memo || null,
         }),
       });
       setCollectionOpen(false);
@@ -279,19 +281,21 @@ export default function FundDetailPage() {
     if (!fund) return;
     setSubmitting(true);
     try {
-      await api(`/accounting/funds/${fund.id}/expenses`, {
+      const transaction = await api<FundTransaction>(`/accounting/funds/${fund.id}/expenses`, {
         method: "POST",
         body: JSON.stringify({
           amount: Number(expense.amount),
           transactionDate: expense.transactionDate,
           assetAccountId: expense.assetAccountId,
           description: expense.description,
-          memo: [expense.reference, expense.paidToPhone, expense.memo].filter(Boolean).join(" - ") || null,
+          reference: expense.reference || null,
+          memo: [expense.paidToPhone, expense.memo].filter(Boolean).join(" - ") || null,
         }),
       });
       setExpenseOpen(false);
       setExpense({ amount: "", transactionDate: todayString(), assetAccountId: defaultCashBankAccountId(), description: "", paidToPhone: "", paidToMembershipId: "", reference: "", memo: "" });
       await loadFundDetails();
+      await openExpenseVoucher(transaction.id);
       toast({ title: "Expense added", description: "Restricted fund expense has been recorded." });
     } catch (err) {
       toast({ variant: "destructive", title: "Failed to add expense", description: err instanceof Error ? err.message : "Unable to add expense" });
@@ -311,6 +315,16 @@ export default function FundDetailPage() {
         title: "Receipt could not be loaded",
         description: err instanceof Error ? err.message : "The collection was saved, but receipt loading failed.",
       });
+    }
+  }
+
+  async function openExpenseVoucher(transactionId: string) {
+    try {
+      const voucher = await api<FundCollectionReceipt>(`/accounting/fund-transactions/${transactionId}/voucher`);
+      setCollectionReceipt(toFundReceiptData(voucher));
+      setReceiptOpen(true);
+    } catch (err) {
+      toast({ variant: "destructive", title: "Voucher could not be loaded", description: err instanceof Error ? err.message : "The expense was saved, but the voucher could not be loaded." });
     }
   }
 
@@ -491,10 +505,17 @@ export default function FundDetailPage() {
               {fundClosed ? <span className="rounded-full bg-muted px-2 py-0.5 text-xs font-normal text-muted-foreground">Closed</span> : null}
             </CardTitle>
           </CardHeader>
-          <CardContent className="grid gap-4 p-0 md:p-6 md:pt-0 lg:grid-cols-3">
-            <FundActivityTable title="Collections" rows={collections} onReceiptClick={openCollectionReceipt} onReverse={canManageFunds ? openReverseFundTransaction : undefined} />
-            <FundActivityTable title="Expenses" rows={expenses} onReverse={canManageFunds ? openReverseFundTransaction : undefined} />
-            {transfers.length > 0 ? <FundActivityTable title="Transfers" rows={transfers} /> : null}
+          <CardContent className="p-0 md:p-6 md:pt-0">
+            <Tabs defaultValue="collections" className="w-full">
+              <TabsList className="mb-2 flex h-auto w-full justify-start gap-1 overflow-x-auto">
+                <TabsTrigger value="collections">Collections ({collections.length})</TabsTrigger>
+                <TabsTrigger value="expenses">Expenses ({expenses.length})</TabsTrigger>
+                <TabsTrigger value="transfers">Transfers ({transfers.length})</TabsTrigger>
+              </TabsList>
+              <TabsContent value="collections"><FundActivityTable title="Collections" rows={collections} onReceiptClick={openCollectionReceipt} onReverse={canManageFunds ? openReverseFundTransaction : undefined} /></TabsContent>
+              <TabsContent value="expenses"><FundActivityTable title="Expenses" rows={expenses} onVoucherClick={openExpenseVoucher} onReverse={canManageFunds ? openReverseFundTransaction : undefined} /></TabsContent>
+              <TabsContent value="transfers"><FundActivityTable title="Transfers" rows={transfers} /></TabsContent>
+            </Tabs>
           </CardContent>
         </Card>
       </main>
@@ -752,10 +773,10 @@ function toFundReceiptData(receipt: FundCollectionReceipt): PaymentReceiptData {
     note: receipt.note || null,
     collectedBy: receipt.collectedBy || undefined,
     memberQrValue: "",
-    receiptTitle: "SPECIAL FUND RECEIPT",
+    receiptTitle: receipt.receiptTitle || "SPECIAL FUND RECEIPT",
     primaryLabel: "Fund",
-    nameLabel: "Paid By",
-    amountLabel: "Collected",
+    nameLabel: receipt.nameLabel || "Paid By",
+    amountLabel: receipt.amountLabel || "Collected",
     showBalanceAfterPayment: false,
     extraRows: receipt.paidByPhone ? [{ label: "Phone", value: receipt.paidByPhone }] : [],
   };
@@ -765,15 +786,17 @@ function FundActivityTable({
   title,
   rows,
   onReceiptClick,
+  onVoucherClick,
   onReverse,
 }: {
   title: string;
   rows: FundTransaction[];
   onReceiptClick?: (transactionId: string) => void;
+  onVoucherClick?: (transactionId: string) => void;
   onReverse?: (transaction: FundTransaction) => void;
 }) {
-  const showReceiptColumn = Boolean(onReceiptClick);
   const showActionColumn = Boolean(onReverse);
+  const isTransfer = title === "Transfers";
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const groups = useMemo(() => {
     const grouped = new Map<string, FundTransaction[]>();
@@ -811,14 +834,14 @@ function FundActivityTable({
               {group.transactions.map((row) => {
                 const expanded = expandedId === row.id;
                 const intent = rowIntent(row);
-                const details = row.description || row.paidByName || txLabel(row.transactionType);
+                const details = row.paidByName || row.description || row.memo || txLabel(row.transactionType);
                 return (
                   <div key={row.id}>
                     <button
                       type="button"
                       className="grid w-full grid-cols-[40px_minmax(0,1fr)_auto] items-center gap-3 p-3 text-left"
-                      onClick={() => setExpandedId(expanded ? null : row.id)}
-                      aria-expanded={expanded}
+                      onClick={() => { if (!isTransfer) setExpandedId(expanded ? null : row.id); }}
+                      aria-expanded={isTransfer ? undefined : expanded}
                     >
                       <span className={`flex h-9 w-9 items-center justify-center rounded-full text-white shadow-sm ${
                         intent === "reversed"
@@ -840,7 +863,7 @@ function FundActivityTable({
                       <span className="min-w-0">
                         <span className="block truncate text-sm font-semibold text-slate-900">{details}</span>
                         <span className="block truncate text-xs text-muted-foreground">
-                          {row.assetAccount?.name || txLabel(row.transactionType)}
+                          {row.memberDetails || row.reference || row.assetAccount?.name || txLabel(row.transactionType)}
                         </span>
                       </span>
                       <span className="flex items-center gap-2">
@@ -852,7 +875,7 @@ function FundActivityTable({
                                 ? "text-emerald-700"
                                 : intent === "cash-out" ? "text-blue-700" : "text-violet-700"
                           }`}>
-                            {formatRs(row.amount)}
+                            {row.transactionType === "surplus_transfer" ? "−" : ""}{formatRs(row.amount)}
                           </span>
                           <span className={`inline-flex rounded-full px-2 py-0.5 text-[9px] font-semibold ${
                             row.reversedAt ? "bg-red-100 text-red-700" : "bg-emerald-100 text-emerald-700"
@@ -860,19 +883,21 @@ function FundActivityTable({
                             {row.reversedAt ? "Reversed" : "Posted"}
                           </span>
                         </span>
-                        <ChevronDown className={`h-4 w-4 text-primary transition-transform ${expanded ? "rotate-180" : ""}`} />
+                        {!isTransfer && <ChevronDown className={`h-4 w-4 text-primary transition-transform ${expanded ? "rotate-180" : ""}`} />}
                       </span>
                     </button>
 
-                    {expanded ? (
+                    {expanded && !isTransfer ? (
                       <div className={`mx-3 mb-3 overflow-hidden rounded-md border-l-2 ${row.reversedAt ? "border-red-400 bg-red-50/30" : "border-emerald-500 bg-emerald-50/25"}`}>
                         <div className="divide-y px-3">
                           <FundActivityDetail label="Transaction" value={txLabel(row.transactionType)} />
                           <FundActivityDetail label="Payment Method" value={row.assetAccount?.name || "—"} />
                           <FundActivityDetail label="Date Entered" value={dateTimeLabel(row.createdAt)} />
+                          <FundActivityDetail label="Entered By" value={row.enteredBy || "—"} />
                           <FundActivityDetail label="Receipt No." value={row.receiptNumber || "—"} />
-                          <FundActivityDetail label="Reference / Notes" value={row.memo || "—"} />
-                          {row.reversedAt ? <FundActivityDetail label="Reversal Reason" value={row.reversalReason || "—"} /> : null}
+                          <FundActivityDetail label="Reference" value={row.reference || "—"} />
+                          {row.memo && <FundActivityDetail label="Notes" value={row.memo} />}
+                          {row.reversedAt ? <><div className="border-t pt-2 text-xs font-semibold uppercase text-red-700">Reversal details</div><FundActivityDetail label="Reversed By" value={row.reversedBy?.email || "—"} /><FundActivityDetail label="Reversed Date" value={dateTimeLabel(row.reversedAt)} /><FundActivityDetail label="Reversal Reason" value={row.reversalReason || "—"} /></> : null}
                         </div>
                         <div className="flex flex-wrap gap-2 border-t px-3 py-3">
                           {row.transactionType === "collection" && row.receiptNumber && onReceiptClick ? (
@@ -880,6 +905,7 @@ function FundActivityTable({
                               <ReceiptText className="mr-2 h-4 w-4" />Receipt
                             </Button>
                           ) : null}
+                          {row.transactionType === "expense" && row.receiptNumber && onVoucherClick ? <Button type="button" size="sm" variant="neutralOutline" onClick={() => onVoucherClick(row.id)}><ReceiptText className="mr-2 h-4 w-4" />Voucher</Button> : null}
                           {!row.reversedAt && (row.transactionType === "collection" || row.transactionType === "expense") && onReverse ? (
                             <Button type="button" size="sm" variant="dangerOutline" onClick={() => onReverse(row)}>
                               <Undo2 className="mr-2 h-4 w-4" />Reverse
@@ -899,68 +925,16 @@ function FundActivityTable({
         ) : null}
       </div>
 
-      <div className="hidden max-h-80 overflow-auto md:block">
-        <table className="w-full text-sm">
-          <thead className="bg-background">
-            <tr>
-              <th className="p-2 text-left font-medium">Date</th>
-              <th className="p-2 text-left font-medium">Detail</th>
-              <th className="p-2 text-right font-medium">Amount</th>
-              <th className="p-2 text-left font-medium">Status</th>
-              {showReceiptColumn ? <th className="p-2 text-right font-medium">Receipt</th> : null}
-              {showActionColumn ? <th className="p-2 text-right font-medium">Action</th> : null}
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((row) => (
-              <tr key={row.id} className="border-t">
-                <td className="p-2 whitespace-nowrap">{dateLabel(row.transactionDate)}</td>
-                <td className="p-2">
-                  <div>{row.description || row.paidByName || txLabel(row.transactionType)}</div>
-                  {row.assetAccount?.name ? <div className="text-xs text-muted-foreground">{row.assetAccount.name}</div> : null}
-                  {row.memo ? <div className="text-xs text-muted-foreground">{row.memo}</div> : null}
-                </td>
-                <td className="p-2 text-right tabular-nums">{formatRs(row.amount)}</td>
-                <td className="p-2">
-                  {row.reversedAt ? <span className="text-destructive">Reversed</span> : <span className="text-emerald-700">Posted</span>}
-                </td>
-                {showReceiptColumn ? (
-                  <td className="p-2 text-right">
-                    {row.transactionType === "collection" && row.receiptNumber ? (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        className="h-8 px-2"
-                        onClick={() => onReceiptClick?.(row.id)}
-                      >
-                        <ReceiptText className="mr-1 h-3.5 w-3.5" />
-                        {row.receiptNumber}
-                      </Button>
-                    ) : (
-                      <span className="text-muted-foreground">-</span>
-                    )}
-                  </td>
-                ) : null}
-                {showActionColumn ? (
-                  <td className="p-2 text-right">
-                    {!row.reversedAt && (row.transactionType === "collection" || row.transactionType === "expense") ? (
-                      <Button type="button" variant="dangerOutline" size="sm" onClick={() => onReverse?.(row)}>
-                        <Undo2 className="mr-1 h-3.5 w-3.5" />
-                        Reverse
-                      </Button>
-                    ) : null}
-                  </td>
-                ) : null}
-              </tr>
-            ))}
-            {rows.length === 0 ? (
-              <tr>
-                <td colSpan={3 + 1 + (showReceiptColumn ? 1 : 0) + (showActionColumn ? 1 : 0)} className="p-4 text-center text-muted-foreground">No records yet.</td>
-              </tr>
-            ) : null}
-          </tbody>
-        </table>
+      <div className="hidden space-y-3 p-3 md:block">
+        {groups.map((group) => <section key={group.date} className="overflow-hidden rounded-lg border">
+          <div className="flex justify-between bg-slate-50 px-4 py-2 text-sm font-semibold"><span className="flex items-center gap-2"><CalendarDays className="h-4 w-4" />{transactionGroupLabel(group.date)}</span><span className="font-normal text-muted-foreground">{group.transactions.length} {group.transactions.length === 1 ? "transaction" : "transactions"}</span></div>
+          <div className="overflow-x-auto"><table className="w-full min-w-[950px] table-fixed text-sm"><thead className="border-y bg-muted/30 text-xs text-muted-foreground"><tr><th className="w-[30%] p-2 text-left">{isTransfer ? "Transfer Details" : title === "Expenses" ? "Expense Details / Paid To" : "Member Details / Received From"}</th>{!isTransfer && <><th className="w-[12%] p-2 text-left">{title === "Expenses" ? "Voucher" : "Receipt"}</th><th className="w-[16%] p-2 text-left">Payment Method</th><th className="w-[13%] p-2 text-left">Reference</th></>}<th className="w-[16%] p-2 text-left">Entered By</th><th className="w-[13%] p-2 text-right">Amount</th>{!isTransfer && <th className="w-[12%] p-2 text-left">Status</th>}<th className="w-8 p-2" /></tr></thead><tbody>
+            {group.transactions.map((row) => <Fragment key={row.id}><tr className="border-t hover:bg-slate-50"><td className="p-3"><div className="font-semibold">{row.paidByName || row.description || row.memo || txLabel(row.transactionType)}</div><div className="text-xs text-muted-foreground">{row.memberDetails || dateLabel(row.transactionDate)}</div></td>{!isTransfer && <><td className="p-3">{row.receiptNumber || "—"}</td><td className="p-3">{row.assetAccount?.name || "—"}</td><td className="break-words p-3">{row.reference || "—"}</td></>}<td className="break-all p-3">{row.enteredBy || "—"}</td><td className={`p-3 text-right font-semibold tabular-nums ${row.reversedAt ? "text-red-600 line-through" : isTransfer ? "text-violet-700" : title === "Expenses" ? "text-blue-700" : "text-emerald-700"}`}>{row.transactionType === "surplus_transfer" ? "−" : ""}{formatRs(row.amount)}</td>{!isTransfer && <td className="p-3">{row.reversedAt ? <span className="rounded-full bg-red-100 px-2 py-1 text-xs font-semibold text-red-700">Reversed</span> : <span className="rounded-full bg-emerald-100 px-2 py-1 text-xs font-semibold text-emerald-700">Posted</span>}</td>}<td>{!isTransfer && <button type="button" aria-label={`Details for ${row.receiptNumber || row.id}`} aria-expanded={expandedId === row.id} onClick={() => setExpandedId(expandedId === row.id ? null : row.id)}><ChevronDown className={`h-4 w-4 text-primary transition-transform ${expandedId === row.id ? "rotate-180" : ""}`} /></button>}</td></tr>
+              {!isTransfer && expandedId === row.id && <tr className={row.reversedAt ? "bg-red-50/50" : "bg-emerald-50/40"}><td colSpan={8} className="p-4"><div className="grid gap-3 md:grid-cols-3"><div><small className="text-muted-foreground">Entered By</small><p className="font-medium">{row.enteredBy || "—"}</p></div><div><small className="text-muted-foreground">Date Entered</small><p className="font-medium">{dateTimeLabel(row.createdAt)}</p></div><div><small className="text-muted-foreground">Reference</small><p className="font-medium">{row.reference || "—"}</p></div></div>{row.memo && <p className="mt-2 text-xs">Notes: {row.memo}</p>}{row.reversedAt && <div className="mt-3 border-t border-red-200 pt-3"><h4 className="mb-2 text-xs font-semibold uppercase text-red-700">Reversal details</h4><div className="grid gap-3 md:grid-cols-3"><div><small>Reversed By</small><p>{row.reversedBy?.email || "—"}</p></div><div><small>Reversed Date</small><p>{dateTimeLabel(row.reversedAt)}</p></div><div><small>Reversal Reason</small><p>{row.reversalReason || "—"}</p></div></div></div>}<div className="mt-3 flex gap-2">{row.transactionType === "collection" && row.receiptNumber && onReceiptClick && <Button type="button" size="sm" variant="neutralOutline" onClick={() => onReceiptClick(row.id)}><ReceiptText className="mr-1 h-4 w-4" />Receipt</Button>}{row.transactionType === "expense" && row.receiptNumber && onVoucherClick && <Button type="button" size="sm" variant="neutralOutline" onClick={() => onVoucherClick(row.id)}><ReceiptText className="mr-1 h-4 w-4" />Voucher</Button>}{!row.reversedAt && showActionColumn && <Button type="button" size="sm" variant="dangerOutline" onClick={() => onReverse?.(row)}><Undo2 className="mr-1 h-4 w-4" />Reverse</Button>}</div></td></tr>}
+            </Fragment>)}
+          </tbody></table></div>
+        </section>)}
+        {rows.length === 0 && <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">No records yet.</p>}
       </div>
     </div>
   );

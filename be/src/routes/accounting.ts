@@ -348,6 +348,7 @@ const fundCollectionSchema = z.object({
   paidByName: z.string().trim().min(1).max(160),
   paidByPhone: z.string().trim().max(40).optional().nullable(),
   paidByMembershipId: z.string().optional().nullable(),
+  reference: z.string().trim().max(160).optional().nullable(),
   memo: z.string().trim().max(500).optional().nullable(),
 });
 
@@ -356,6 +357,7 @@ const fundExpenseSchema = z.object({
   assetAccountId: z.string().min(1),
   transactionDate: z.string().optional(),
   description: z.string().trim().min(1).max(300),
+  reference: z.string().trim().max(160).optional().nullable(),
   memo: z.string().trim().max(500).optional().nullable(),
 });
 
@@ -501,6 +503,16 @@ async function generateFundReceiptNumber(
   return `${prefix}${String(previousSequence + 1).padStart(4, "0")}`;
 }
 
+async function generateFundVoucherNumber(tx: Prisma.TransactionClient, organizationId: string, transactionDate: Date) {
+  const prefix = `FV${transactionDate.getFullYear()}${String(transactionDate.getMonth() + 1).padStart(2, "0")}`;
+  const latest = await tx.fundTransaction.findFirst({
+    where: { organizationId, receiptNumber: { startsWith: prefix } },
+    orderBy: { receiptNumber: "desc" }, select: { receiptNumber: true },
+  });
+  const previous = latest?.receiptNumber ? parseInt(latest.receiptNumber.slice(prefix.length), 10) || 0 : 0;
+  return `${prefix}${String(previous + 1).padStart(4, "0")}`;
+}
+
 async function fundBalance(
   tx: Prisma.TransactionClient,
   organizationId: string,
@@ -574,12 +586,15 @@ function buildFundReceipt(transaction: any, collectedByEmail?: string | null) {
     organizationName: transaction.organization.name,
     organizationReceiptLogoUrl: transaction.organization.receiptLogoUrl,
     fundName: transaction.fundPot.name,
-    paidByName: transaction.paidByName,
+    paidByName: transaction.transactionType === "expense" ? transaction.description : transaction.paidByName,
     paidByPhone: transaction.paidByPhone,
     amount: Number(transaction.amount),
     receivedInto: transaction.assetAccount?.name ?? null,
     note: transaction.memo,
     collectedBy: collectedByEmail ?? null,
+    receiptTitle: transaction.transactionType === "expense" ? "SPECIAL FUND EXPENSE VOUCHER" : "SPECIAL FUND RECEIPT",
+    nameLabel: transaction.transactionType === "expense" ? "Paid To" : "Paid By",
+    amountLabel: transaction.transactionType === "expense" ? "Paid" : "Collected",
   };
 }
 
@@ -2343,6 +2358,88 @@ accountingRouter.get("/reports/fund-summary", asyncRoute(async (req, res) => {
   });
 }));
 
+accountingRouter.get("/reports/special-fund/:id", asyncRoute(async (req, res) => {
+  const orgId = getOrgId(req);
+  if (!orgId) return res.status(400).json({ error: "Organization scope required" });
+  const from = optionalDateFromQuery(req.query.fromDate);
+  const requestedTo = optionalDateFromQuery(req.query.toDate);
+  if (req.query.fromDate && !from || req.query.toDate && !requestedTo) return res.status(400).json({ error: "Invalid report date" });
+  const fromStart = from ? startOfDay(from) : null;
+  const toEnd = requestedTo ? endOfDay(requestedTo) : new Date();
+  if (fromStart && fromStart > toEnd) return res.status(400).json({ error: "From date must be before To date" });
+
+  const [fund, organization] = await Promise.all([
+    prisma.fundPot.findFirst({
+      where: { id: req.params.id, organizationId: orgId },
+      include: {
+        transactions: {
+          where: { transactionDate: { lte: toEnd }, createdAt: { lte: toEnd } },
+          include: { assetAccount: { select: { name: true, assetSubtype: true } }, reversedBy: { select: { email: true } } },
+          orderBy: [{ transactionDate: "asc" }, { createdAt: "asc" }],
+        },
+      },
+    }),
+    prisma.organization.findUnique({ where: { id: orgId }, select: { name: true } }),
+  ]);
+  if (!fund) return res.status(404).json({ error: "Fund not found" });
+
+  const userIds = [...new Set(fund.transactions.map((row) => row.createdByUserId).filter((id): id is string => Boolean(id)))];
+  const memberIds = [...new Set(fund.transactions.map((row) => row.paidByMembershipId).filter((id): id is string => Boolean(id)))];
+  const [users, members, zones] = await Promise.all([
+    prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, email: true } }),
+    prisma.membership.findMany({ where: { organizationId: orgId, id: { in: memberIds } }, select: { id: true, membershipNo: true, areaCode: true } }),
+    prisma.zone.findMany({ where: { organizationId: orgId }, select: { code: true, name: true } }),
+  ]);
+  const emails = new Map(users.map((user) => [user.id, user.email]));
+  const memberships = new Map(members.map((member) => [member.id, member]));
+  const zoneNames = new Map(zones.map((zone) => [zone.code, zone.name]));
+  let openingBalance = new Decimal(0);
+  let totalReceived = new Decimal(0);
+  let totalSpent = new Decimal(0);
+  let transfersIn = new Decimal(0);
+  let transfersOut = new Decimal(0);
+  const paymentMethods = new Map<string, Decimal>();
+  const rows = [];
+  for (const row of fund.transactions) {
+    const reversedAsOf = Boolean(row.reversedAt && row.reversedAt <= toEnd);
+    const activeAmount = reversedAsOf ? new Decimal(0) : row.amount;
+    if (fromStart && row.transactionDate < fromStart) {
+      openingBalance = openingBalance.add(fundDelta(row.transactionType, activeAmount));
+      continue;
+    }
+    if (row.transactionType === "opening") openingBalance = openingBalance.add(activeAmount);
+    if (row.transactionType === "collection") {
+      totalReceived = totalReceived.add(activeAmount);
+      const method = row.assetAccount?.name ?? "Other";
+      paymentMethods.set(method, (paymentMethods.get(method) ?? new Decimal(0)).add(activeAmount));
+    }
+    if (row.transactionType === "expense") totalSpent = totalSpent.add(activeAmount);
+    if (row.transactionType === "deficit_transfer") transfersIn = transfersIn.add(activeAmount);
+    if (row.transactionType === "surplus_transfer") transfersOut = transfersOut.add(activeAmount);
+    if (row.transactionType === "opening") continue;
+    const member = row.paidByMembershipId ? memberships.get(row.paidByMembershipId) : null;
+    const zone = member?.areaCode == null ? null : zoneNames.get(member.areaCode);
+    rows.push({
+      ...serializeFundTransaction(row),
+      reversedAt: reversedAsOf ? row.reversedAt?.toISOString() : null,
+      enteredBy: row.createdByUserId ? emails.get(row.createdByUserId) ?? null : null,
+      memberDetails: member ? `ID ${member.membershipNo}${zone ? ` - ${zone}` : ""}` : null,
+    });
+  }
+  const remainingBalance = openingBalance.add(totalReceived).sub(totalSpent).add(transfersIn).sub(transfersOut);
+  return res.json({
+    organizationName: organization?.name ?? "Organization",
+    generatedAt: new Date().toISOString(), generatedBy: req.auth!.email,
+    fromDate: fromStart?.toISOString() ?? null, toDate: toEnd.toISOString(),
+    fund: { id: fund.id, name: fund.name, description: fund.description, managerName: fund.managerName, periodStart: fund.periodStart, periodEnd: fund.periodEnd, status: fund.status },
+    summary: { openingBalance: asNumber(openingBalance), totalReceived: asNumber(totalReceived), totalSpent: asNumber(totalSpent), transfersIn: asNumber(transfersIn), transfersOut: asNumber(transfersOut), netTransferred: asNumber(transfersIn.sub(transfersOut)), remainingBalance: asNumber(remainingBalance) },
+    paymentMethods: Array.from(paymentMethods, ([name, amount]) => ({ name, amount: asNumber(amount) })).filter((item) => item.amount !== 0),
+    collections: rows.filter((row) => row.transactionType === "collection"),
+    expenses: rows.filter((row) => row.transactionType === "expense"),
+    transfers: rows.filter((row) => row.transactionType === "surplus_transfer" || row.transactionType === "deficit_transfer"),
+  });
+}));
+
 accountingRouter.post("/funds", requireAccountingAdmin, asyncRoute(async (req, res) => {
   const orgId = getOrgId(req);
   if (!orgId) return res.status(400).json({ error: "Organization scope required" });
@@ -2489,14 +2586,32 @@ accountingRouter.get("/funds/:id", asyncRoute(async (req, res) => {
       deficitAccount: true,
       openingAssetAccount: true,
       transactions: {
-        include: { assetAccount: true, journalEntry: true },
+        include: { assetAccount: true, journalEntry: true, reversedBy: { select: { email: true } } },
         orderBy: [{ transactionDate: "desc" }, { createdAt: "desc" }],
       },
     },
   });
   if (!fund) return res.status(404).json({ error: "Fund not found" });
-
-  return res.json(serializeFundPot(fund, summarizeFundTransactions(fund.transactions)));
+  const actorIds = [...new Set(fund.transactions.map((row) => row.createdByUserId).filter((id): id is string => Boolean(id)))];
+  const memberIds = [...new Set(fund.transactions.map((row) => row.paidByMembershipId).filter((id): id is string => Boolean(id)))];
+  const [actors, members, zones] = await Promise.all([
+    prisma.user.findMany({ where: { id: { in: actorIds } }, select: { id: true, email: true } }),
+    prisma.membership.findMany({ where: { organizationId: orgId, id: { in: memberIds } }, select: { id: true, membershipNo: true, areaCode: true } }),
+    prisma.zone.findMany({ where: { organizationId: orgId }, select: { code: true, name: true } }),
+  ]);
+  const actorMap = new Map(actors.map((actor) => [actor.id, actor.email]));
+  const memberMap = new Map(members.map((member) => [member.id, member]));
+  const zoneMap = new Map(zones.map((zone) => [zone.code, zone.name]));
+  const result = serializeFundPot(fund, summarizeFundTransactions(fund.transactions));
+  result.transactions = result.transactions?.map((row: any) => {
+    const member = row.paidByMembershipId ? memberMap.get(row.paidByMembershipId) : null;
+    return {
+      ...row,
+      enteredBy: row.createdByUserId ? actorMap.get(row.createdByUserId) ?? null : null,
+      memberDetails: member ? `ID ${member.membershipNo}${member.areaCode == null ? "" : ` - ${zoneMap.get(member.areaCode) ?? member.areaCode}`}` : null,
+    };
+  });
+  return res.json(result);
 }));
 
 accountingRouter.post("/funds/:id/collections", requireAccountingAdmin, asyncRoute(async (req, res) => {
@@ -2561,6 +2676,7 @@ accountingRouter.post("/funds/:id/collections", requireAccountingAdmin, asyncRou
         paidByPhone: memberPhone,
         paidByMembershipId: parsed.data.paidByMembershipId ?? null,
         receiptNumber,
+        reference: parsed.data.reference ?? null,
         memo: parsed.data.memo ?? null,
         journalEntryId: journalEntry.id,
         createdByUserId: req.auth!.userId,
@@ -2623,6 +2739,7 @@ accountingRouter.post("/funds/:id/expenses", requireAccountingAdmin, asyncRoute(
     if (fund.status === "closed") throw new Error("Closed funds cannot record expenses");
 
     const assetAccount = await requireCashBankAccount(tx, orgId, parsed.data.assetAccountId);
+    const voucherNumber = await generateFundVoucherNumber(tx, orgId, transactionDate);
     const journalEntry = await createJournalEntry(tx, {
       organizationId: orgId,
       entryDate: transactionDate,
@@ -2647,6 +2764,8 @@ accountingRouter.post("/funds/:id/expenses", requireAccountingAdmin, asyncRoute(
         transactionDate,
         assetAccountId: assetAccount.id,
         description: parsed.data.description,
+        receiptNumber: voucherNumber,
+        reference: parsed.data.reference ?? null,
         memo: parsed.data.memo ?? null,
         journalEntryId: journalEntry.id,
         createdByUserId: req.auth!.userId,
@@ -2656,6 +2775,18 @@ accountingRouter.post("/funds/:id/expenses", requireAccountingAdmin, asyncRoute(
   });
 
   return res.status(201).json(serializeFundTransaction(transaction));
+}));
+
+accountingRouter.get("/fund-transactions/:id/voucher", asyncRoute(async (req, res) => {
+  const orgId = getOrgId(req);
+  if (!orgId) return res.status(400).json({ error: "Organization scope required" });
+  const transaction = await prisma.fundTransaction.findFirst({
+    where: { id: req.params.id, organizationId: orgId, transactionType: "expense" },
+    include: { organization: { select: { name: true, receiptLogoUrl: true } }, fundPot: { select: { name: true } }, assetAccount: { select: { name: true } } },
+  });
+  if (!transaction || !transaction.receiptNumber) return res.status(404).json({ error: "Fund expense voucher not found" });
+  const createdBy = transaction.createdByUserId ? await prisma.user.findUnique({ where: { id: transaction.createdByUserId }, select: { email: true } }) : null;
+  return res.json(buildFundReceipt(transaction, createdBy?.email ?? null));
 }));
 
 accountingRouter.post("/fund-transactions/:id/reverse", requireAccountingAdmin, asyncRoute(async (req, res) => {

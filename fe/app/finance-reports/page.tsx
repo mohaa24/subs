@@ -8,6 +8,7 @@ import {
   Banknote,
   FileText,
   Receipt,
+  WalletCards,
   Scale,
   TrendingDown,
   TrendingUp,
@@ -20,6 +21,13 @@ import { useAuth } from "@/lib/auth-context";
 import { dashboardFlowHref } from "@/lib/dashboard-flows";
 
 const reports = [
+  {
+    href: "/reports/special-funds",
+    title: "Special Fund Report",
+    description: "Review an individual fund's opening balance, collections, expenses, transfers, and remaining balance.",
+    icon: WalletCards,
+    tone: "bg-teal-50 text-teal-700",
+  },
   {
     href: "/reports/profit-loss",
     title: "Profit & Loss Report",

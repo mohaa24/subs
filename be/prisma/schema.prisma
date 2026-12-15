@@ -731,6 +731,7 @@ model FundTransaction {
   paidByPhone        String?
   paidByMembershipId String?
   description        String?             @db.Text
+  reference          String?             @db.VarChar(160)
   memo               String?             @db.Text
   receiptNumber      String?
   journalEntryId     String?
