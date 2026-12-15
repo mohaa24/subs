@@ -358,14 +358,14 @@ export default function FundDetailPage() {
     if (expenseOpen) {
       setExpense((v) => ({
         ...v,
-        description: label,
+        description: memberName,
         paidToPhone: member.phoneNumber || v.paidToPhone,
         paidToMembershipId: member.id,
       }));
     } else {
       setCollection((v) => ({
         ...v,
-        paidByName: label,
+        paidByName: memberName,
         paidByPhone: member.phoneNumber || v.paidByPhone,
         paidByMembershipId: member.id,
       }));
