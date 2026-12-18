@@ -515,6 +515,7 @@ export default function MembershipDetailPage() {
   }
 
   const canManage = hasPermission("EDIT_MEMBERSHIP", "MANAGE_MEMBER_DUES", "REVERSE_MEMBER_PAYMENT");
+  const canApplyCredit = hasPermission("APPLY_MEMBER_CREDIT", "MANAGE_MEMBER_DUES");
   const canRecordCreditPayment = !!membership;
 
   async function sendPaymentReminder() {
@@ -1562,7 +1563,7 @@ export default function MembershipDetailPage() {
                                     Receive
                                   </Button>
                                 )}
-                                {canManage &&
+                                {canApplyCredit &&
                                   balance.creditBalance > 0 &&
                                   d.status !== "paid" &&
                                   remaining > 0 &&
@@ -1634,7 +1635,7 @@ export default function MembershipDetailPage() {
                                           Receive
                                         </Button>
                                       )}
-                                      {canManage &&
+                                      {canApplyCredit &&
                                         balance.creditBalance > 0 &&
                                         d.status !== "paid" &&
                                         remaining > 0 &&

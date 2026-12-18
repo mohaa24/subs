@@ -38,6 +38,7 @@ paymentsRouter.use(enforceRoutePermissions((req) => {
       : "VIEW_MEMBER_PAYMENTS";
   }
   if (path === "/generate-dues") return "GENERATE_MEMBER_DUES";
+  if (path.endsWith("/apply-credit")) return "APPLY_MEMBER_CREDIT";
   if (path === "/dues" || path.startsWith("/dues/") || path === "/mark-overdue" || path.includes("rebalance-negative")) return "MANAGE_MEMBER_DUES";
   if (path.endsWith("/reverse")) return "REVERSE_MEMBER_PAYMENT";
   if (path.includes("/sms") || path.startsWith("/reminder/")) return "SEND_MEMBER_MESSAGE";
@@ -1809,12 +1810,11 @@ paymentsRouter.patch("/dues/:id", async (req, res) => {
 });
 
 paymentsRouter.post("/dues/:id/apply-credit", async (req, res) => {
-  if (req.auth!.role !== "admin" && req.auth!.role !== "super_user") {
-    return res.status(403).json({ error: "Only admins can allocate credit to dues" });
-  }
+  const orgId = getOrgId(req);
+  if (!orgId) return res.status(400).json({ error: "Organization scope required" });
 
-  const due = await prisma.paymentDue.findUnique({
-    where: { id: req.params.id },
+  const due = await prisma.paymentDue.findFirst({
+    where: { id: req.params.id, organizationId: orgId },
     include: {
       dueType: {
         select: {
@@ -1828,13 +1828,6 @@ paymentsRouter.post("/dues/:id/apply-credit", async (req, res) => {
   if (!due) return res.status(404).json({ error: "Due not found" });
   if (due.isSystemAdjustment) {
     return res.status(409).json({ error: "System adjustment dues cannot receive manual credit allocation" });
-  }
-  if (
-    req.auth!.organizationId &&
-    due.organizationId !== req.auth!.organizationId &&
-    req.auth!.role !== "super_user"
-  ) {
-    return res.status(403).json({ error: "Forbidden" });
   }
   if (due.status === "paid" || !maxDecimal(due.amountDue.sub(due.amountPaid), new Decimal(0)).gt(new Decimal(0))) {
     return res.status(409).json({ error: "This due is already fully paid" });

@@ -299,6 +299,7 @@ export default function ReportsPage() {
     } else if (entity === "outstandingBreakdown") {
       if (areaCode !== "__all__") f.areaCode = areaCode;
       if (dueTypeId !== "__all__") f.dueTypeId = dueTypeId;
+      if (membershipTypes.length > 0) f.membershipTypes = membershipTypes;
     }
     return f;
   }
@@ -704,6 +705,13 @@ export default function ReportsPage() {
 
               {entity === "outstandingBreakdown" && (
                 <>
+                  <MultiSelectFilter
+                    label={t("reports.membershipType")}
+                    options={membershipTypeOptions}
+                    selectedValues={membershipTypes}
+                    onChange={setMembershipTypes}
+                    placeholder={t("reports.any")}
+                  />
                   <div>
                     <label className="text-sm font-medium block mb-2">Member Zone</label>
                     <Select value={areaCode} onValueChange={setAreaCode}>

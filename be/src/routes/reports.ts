@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { z } from "zod";
-import type { Prisma } from "@prisma/client";
+import type { MembershipType, Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma.js";
 import { requireAuth, withOrgScope } from "../middleware/auth.js";
 import { requirePermission } from "./permissions.js";
@@ -310,6 +310,8 @@ async function getOutstandingBreakdownRows(orgId: string, filters: Record<string
         ? Number.parseInt(filters.areaCode, 10)
         : null;
   const dueTypeId = typeof filters.dueTypeId === "string" && filters.dueTypeId ? filters.dueTypeId : null;
+  const membershipTypes = getStringFilterValues(filters, "membershipTypes", "membershipType")
+    .filter((value): value is MembershipType => ["Resident", "NonResident", "Widow", "Widower"].includes(value));
 
   const dueTypeWhere: Prisma.DueTypeWhereInput = {
     organizationId: orgId,
@@ -327,7 +329,12 @@ async function getOutstandingBreakdownRows(orgId: string, filters: Record<string
     isSystemAdjustment: false,
     status: { in: ["pending", "partial", "overdue"] },
     ...(dueTypeId ? { dueTypeId } : {}),
-    ...(Number.isInteger(areaCode) ? { membership: { areaCode: areaCode! } } : {}),
+    ...(Number.isInteger(areaCode) || membershipTypes.length > 0 ? {
+      membership: {
+        ...(Number.isInteger(areaCode) ? { areaCode: areaCode! } : {}),
+        ...(membershipTypes.length > 0 ? { membershipType: { in: membershipTypes } } : {}),
+      },
+    } : {}),
   };
 
   const [dues, zones] = await Promise.all([
