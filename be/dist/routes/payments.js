@@ -27,11 +27,19 @@ exports.paymentsRouter.use((0, route_permissions_js_1.enforceRoutePermissions)((
     }
     if (path === "/generate-dues")
         return "GENERATE_MEMBER_DUES";
+    if (path.endsWith("/apply-credit"))
+        return "APPLY_MEMBER_CREDIT";
+    if (req.method === "POST" && path === "/dues")
+        return "CREATE_MANUAL_DUE";
+    if (req.method === "PATCH" && /^\/dues\/[^/]+$/.test(path))
+        return "EDIT_DUE";
     if (path === "/dues" || path.startsWith("/dues/") || path === "/mark-overdue" || path.includes("rebalance-negative"))
         return "MANAGE_MEMBER_DUES";
     if (path.endsWith("/reverse"))
         return "REVERSE_MEMBER_PAYMENT";
-    if (path.includes("/sms") || path.startsWith("/reminder/"))
+    if (path.startsWith("/reminder/"))
+        return "SEND_SMS_REMINDER";
+    if (path.includes("/sms"))
         return "SEND_MEMBER_MESSAGE";
     return "RECEIVE_MEMBER_PAYMENT";
 }));
@@ -462,9 +470,6 @@ const createManualDueSchema = zod_1.z.object({
     periodTo: zod_1.z.string().optional().nullable(),
 });
 exports.paymentsRouter.post("/dues", async (req, res) => {
-    if (req.auth.role !== "admin" && req.auth.role !== "super_user") {
-        return res.status(403).json({ error: "Only admins can create manual dues" });
-    }
     const parsed = createManualDueSchema.safeParse(req.body);
     if (!parsed.success) {
         return res.status(400).json({ error: "Invalid input", details: parsed.error.flatten() });
@@ -1320,9 +1325,6 @@ exports.paymentsRouter.post("/receipt/:paymentId/sms", async (req, res) => {
     return res.status(202).json({ queued: true, messageId: queued.id });
 });
 exports.paymentsRouter.post("/reminder/:membershipId", async (req, res) => {
-    if (req.auth.role !== "admin" && req.auth.role !== "super_user") {
-        return res.status(403).json({ error: "Administrator access required" });
-    }
     const membership = await prisma_js_1.prisma.membership.findUnique({
         where: { id: req.params.membershipId },
         select: {
@@ -1496,15 +1498,12 @@ exports.paymentsRouter.post("/:id/reverse", async (req, res) => {
     }, CREDIT_SWEEP_TRANSACTION_OPTIONS);
     return res.json({ success: true, message: "Payment reversed" });
 });
-// Edit due amount (admin only)
+// Edit due amount (EDIT_DUE permission enforced by route middleware).
 const editDueSchema = zod_1.z.object({
     amountDue: zod_1.z.number().min(0, "Amount must be zero or greater"),
     reason: zod_1.z.string().min(1, "Reason is required"),
 });
 exports.paymentsRouter.patch("/dues/:id", async (req, res) => {
-    if (req.auth.role !== "admin" && req.auth.role !== "super_user") {
-        return res.status(403).json({ error: "Only admins can edit dues" });
-    }
     const parsed = editDueSchema.safeParse(req.body);
     if (!parsed.success)
         return res.status(400).json({ error: "Invalid input", details: parsed.error.flatten() });
@@ -1592,11 +1591,11 @@ exports.paymentsRouter.patch("/dues/:id", async (req, res) => {
     return res.json(updated);
 });
 exports.paymentsRouter.post("/dues/:id/apply-credit", async (req, res) => {
-    if (req.auth.role !== "admin" && req.auth.role !== "super_user") {
-        return res.status(403).json({ error: "Only admins can allocate credit to dues" });
-    }
-    const due = await prisma_js_1.prisma.paymentDue.findUnique({
-        where: { id: req.params.id },
+    const orgId = getOrgId(req);
+    if (!orgId)
+        return res.status(400).json({ error: "Organization scope required" });
+    const due = await prisma_js_1.prisma.paymentDue.findFirst({
+        where: { id: req.params.id, organizationId: orgId },
         include: {
             dueType: {
                 select: {
@@ -1611,11 +1610,6 @@ exports.paymentsRouter.post("/dues/:id/apply-credit", async (req, res) => {
         return res.status(404).json({ error: "Due not found" });
     if (due.isSystemAdjustment) {
         return res.status(409).json({ error: "System adjustment dues cannot receive manual credit allocation" });
-    }
-    if (req.auth.organizationId &&
-        due.organizationId !== req.auth.organizationId &&
-        req.auth.role !== "super_user") {
-        return res.status(403).json({ error: "Forbidden" });
     }
     if (due.status === "paid" || !maxDecimal(due.amountDue.sub(due.amountPaid), new library_1.Decimal(0)).gt(new library_1.Decimal(0))) {
         return res.status(409).json({ error: "This due is already fully paid" });

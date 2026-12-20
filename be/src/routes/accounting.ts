@@ -357,6 +357,7 @@ const fundExpenseSchema = z.object({
   assetAccountId: z.string().min(1),
   transactionDate: z.string().optional(),
   description: z.string().trim().min(1).max(300),
+  paidByMembershipId: z.string().optional().nullable(),
   reference: z.string().trim().max(160).optional().nullable(),
   memo: z.string().trim().max(500).optional().nullable(),
 });
@@ -480,18 +481,25 @@ function fundReportRange(query: Request["query"]) {
   return { from: null, toEnd: null, period: "from_start" };
 }
 
-function fundReceiptNumberPrefix(date: Date) {
+function fundReceiptNumberPrefix(date: Date, transactionType: "collection" | "expense" = "collection") {
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, "0");
-  return `F${year}${month}`;
+  return `${transactionType === "expense" ? "SFV" : "F"}${year}${month}`;
+}
+
+function fundMemberDetails(member: { membershipNo: string; areaCode: number | null }, zones: Map<number, string>) {
+  const number = member.membershipNo.match(/(?:^|-)(\d+)$/)?.[1] ?? member.membershipNo;
+  const zone = member.areaCode == null ? "" : (zones.get(member.areaCode) ?? String(member.areaCode)).trim();
+  return `ID ${number}${zone ? ` - ${zone}` : ""}`;
 }
 
 async function generateFundReceiptNumber(
   tx: Prisma.TransactionClient,
   organizationId: string,
-  transactionDate: Date
+  transactionDate: Date,
+  transactionType: "collection" | "expense" = "collection"
 ) {
-  const prefix = fundReceiptNumberPrefix(transactionDate);
+  const prefix = fundReceiptNumberPrefix(transactionDate, transactionType);
   const latest = await tx.fundTransaction.findFirst({
     where: { organizationId, receiptNumber: { startsWith: prefix } },
     orderBy: { receiptNumber: "desc" },
@@ -501,16 +509,6 @@ async function generateFundReceiptNumber(
     ? parseInt(latest.receiptNumber.slice(prefix.length), 10) || 0
     : 0;
   return `${prefix}${String(previousSequence + 1).padStart(4, "0")}`;
-}
-
-async function generateFundVoucherNumber(tx: Prisma.TransactionClient, organizationId: string, transactionDate: Date) {
-  const prefix = `FV${transactionDate.getFullYear()}${String(transactionDate.getMonth() + 1).padStart(2, "0")}`;
-  const latest = await tx.fundTransaction.findFirst({
-    where: { organizationId, receiptNumber: { startsWith: prefix } },
-    orderBy: { receiptNumber: "desc" }, select: { receiptNumber: true },
-  });
-  const previous = latest?.receiptNumber ? parseInt(latest.receiptNumber.slice(prefix.length), 10) || 0 : 0;
-  return `${prefix}${String(previous + 1).padStart(4, "0")}`;
 }
 
 async function fundBalance(
@@ -579,6 +577,7 @@ function serializeFundTransaction(txRow: any) {
 }
 
 function buildFundReceipt(transaction: any, collectedByEmail?: string | null) {
+  const isExpense = transaction.transactionType === "expense";
   return {
     receiptNumber: transaction.receiptNumber,
     transactionId: transaction.id,
@@ -586,15 +585,16 @@ function buildFundReceipt(transaction: any, collectedByEmail?: string | null) {
     organizationName: transaction.organization.name,
     organizationReceiptLogoUrl: transaction.organization.receiptLogoUrl,
     fundName: transaction.fundPot.name,
-    paidByName: transaction.transactionType === "expense" ? transaction.description : transaction.paidByName,
-    paidByPhone: transaction.paidByPhone,
+    transactionType: transaction.transactionType,
+    paidByName: isExpense ? transaction.description : transaction.paidByName,
+    paidByPhone: isExpense ? null : transaction.paidByPhone,
     amount: Number(transaction.amount),
     receivedInto: transaction.assetAccount?.name ?? null,
     note: transaction.memo,
     collectedBy: collectedByEmail ?? null,
-    receiptTitle: transaction.transactionType === "expense" ? "SPECIAL FUND EXPENSE VOUCHER" : "SPECIAL FUND RECEIPT",
-    nameLabel: transaction.transactionType === "expense" ? "Paid To" : "Paid By",
-    amountLabel: transaction.transactionType === "expense" ? "Paid" : "Collected",
+    receiptTitle: isExpense ? "SPECIAL FUND EXPENSE VOUCHER" : "SPECIAL FUND RECEIPT",
+    counterpartyLabel: isExpense ? "Paid To" : "Paid By",
+    amountLabel: isExpense ? "Paid" : "Collected",
   };
 }
 
@@ -1367,7 +1367,16 @@ async function cashAccountRows(
       isActive: true,
       ...cashAccountWhere(flowType, category),
       ...(flowType === "cash_in" && category === "operating_income"
-        ? { NOT: { systemKey: "income_other" } }
+        ? {
+            AND: [
+              {
+                OR: [
+                  { systemKey: null },
+                  { systemKey: { not: "income_other" } },
+                ],
+              },
+            ],
+          }
         : {}),
       ...(search ? { name: { contains: search, mode: "insensitive" } } : {}),
     },
@@ -2387,7 +2396,7 @@ accountingRouter.get("/reports/special-fund/:id", asyncRoute(async (req, res) =>
   const memberIds = [...new Set(fund.transactions.map((row) => row.paidByMembershipId).filter((id): id is string => Boolean(id)))];
   const [users, members, zones] = await Promise.all([
     prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, email: true } }),
-    prisma.membership.findMany({ where: { organizationId: orgId, id: { in: memberIds } }, select: { id: true, membershipNo: true, areaCode: true } }),
+    prisma.membership.findMany({ where: { organizationId: orgId, id: { in: memberIds } }, select: { id: true, membershipNo: true, areaCode: true, hod: { select: { nameWithInitials: true } } } }),
     prisma.zone.findMany({ where: { organizationId: orgId }, select: { code: true, name: true } }),
   ]);
   const emails = new Map(users.map((user) => [user.id, user.email]));
@@ -2418,12 +2427,12 @@ accountingRouter.get("/reports/special-fund/:id", asyncRoute(async (req, res) =>
     if (row.transactionType === "surplus_transfer") transfersOut = transfersOut.add(activeAmount);
     if (row.transactionType === "opening") continue;
     const member = row.paidByMembershipId ? memberships.get(row.paidByMembershipId) : null;
-    const zone = member?.areaCode == null ? null : zoneNames.get(member.areaCode);
     rows.push({
       ...serializeFundTransaction(row),
       reversedAt: reversedAsOf ? row.reversedAt?.toISOString() : null,
       enteredBy: row.createdByUserId ? emails.get(row.createdByUserId) ?? null : null,
-      memberDetails: member ? `ID ${member.membershipNo}${zone ? ` - ${zone}` : ""}` : null,
+      memberDisplayName: member?.hod.nameWithInitials.trim() || null,
+      memberDetails: member ? fundMemberDetails(member, zoneNames) : null,
     });
   }
   const remainingBalance = openingBalance.add(totalReceived).sub(totalSpent).add(transfersIn).sub(transfersOut);
@@ -2608,7 +2617,7 @@ accountingRouter.get("/funds/:id", asyncRoute(async (req, res) => {
     return {
       ...row,
       enteredBy: row.createdByUserId ? actorMap.get(row.createdByUserId) ?? null : null,
-      memberDetails: member ? `ID ${member.membershipNo}${member.areaCode == null ? "" : ` - ${zoneMap.get(member.areaCode) ?? member.areaCode}`}` : null,
+      memberDetails: member ? fundMemberDetails(member, zoneMap) : null,
     };
   });
   return res.json(result);
@@ -2696,7 +2705,7 @@ accountingRouter.get("/fund-transactions/:id/receipt", asyncRoute(async (req, re
     where: {
       id: req.params.id,
       organizationId: orgId,
-      transactionType: "collection",
+      transactionType: { in: ["collection", "expense"] },
     },
     include: {
       organization: { select: { name: true, receiptLogoUrl: true } },
@@ -2705,7 +2714,7 @@ accountingRouter.get("/fund-transactions/:id/receipt", asyncRoute(async (req, re
     },
   });
   if (!transaction || !transaction.receiptNumber) {
-    return res.status(404).json({ error: "Fund collection receipt not found" });
+    return res.status(404).json({ error: "Fund transaction receipt not found" });
   }
 
   const collectedBy = transaction.createdByUserId
@@ -2739,7 +2748,14 @@ accountingRouter.post("/funds/:id/expenses", requireAccountingAdmin, asyncRoute(
     if (fund.status === "closed") throw new Error("Closed funds cannot record expenses");
 
     const assetAccount = await requireCashBankAccount(tx, orgId, parsed.data.assetAccountId);
-    const voucherNumber = await generateFundVoucherNumber(tx, orgId, transactionDate);
+    const receiptNumber = await generateFundReceiptNumber(tx, orgId, transactionDate, "expense");
+    if (parsed.data.paidByMembershipId) {
+      const member = await tx.membership.findFirst({
+        where: { id: parsed.data.paidByMembershipId, organizationId: orgId },
+        select: { id: true },
+      });
+      if (!member) throw new Error("Member not found in this organization");
+    }
     const journalEntry = await createJournalEntry(tx, {
       organizationId: orgId,
       entryDate: transactionDate,
@@ -2764,17 +2780,26 @@ accountingRouter.post("/funds/:id/expenses", requireAccountingAdmin, asyncRoute(
         transactionDate,
         assetAccountId: assetAccount.id,
         description: parsed.data.description,
-        receiptNumber: voucherNumber,
+        paidByMembershipId: parsed.data.paidByMembershipId ?? null,
         reference: parsed.data.reference ?? null,
         memo: parsed.data.memo ?? null,
+        receiptNumber,
         journalEntryId: journalEntry.id,
         createdByUserId: req.auth!.userId,
       },
-      include: { assetAccount: true, journalEntry: true },
+      include: {
+        assetAccount: true,
+        journalEntry: true,
+        organization: { select: { name: true, receiptLogoUrl: true } },
+        fundPot: { select: { name: true } },
+      },
     });
   });
 
-  return res.status(201).json(serializeFundTransaction(transaction));
+  return res.status(201).json({
+    ...serializeFundTransaction(transaction),
+    receipt: buildFundReceipt(transaction, req.auth!.email),
+  });
 }));
 
 accountingRouter.get("/fund-transactions/:id/voucher", asyncRoute(async (req, res) => {

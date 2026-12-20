@@ -516,6 +516,9 @@ export default function MembershipDetailPage() {
 
   const canManage = hasPermission("EDIT_MEMBERSHIP", "MANAGE_MEMBER_DUES", "REVERSE_MEMBER_PAYMENT");
   const canApplyCredit = hasPermission("APPLY_MEMBER_CREDIT", "MANAGE_MEMBER_DUES");
+  const canCreateManualDue = hasPermission("CREATE_MANUAL_DUE");
+  const canEditDue = hasPermission("EDIT_DUE");
+  const canSendSmsReminder = hasPermission("SEND_SMS_REMINDER");
   const canRecordCreditPayment = !!membership;
 
   async function sendPaymentReminder() {
@@ -1504,13 +1507,13 @@ export default function MembershipDetailPage() {
                         Receive
                       </Button>
                     )}
-                    {canManage && (
+                    {canSendSmsReminder && (
                       <Button size="sm" variant="neutralOutline" className="gap-1.5" onClick={sendPaymentReminder} disabled={sendingReminder}>
                         <MessageSquareText className="h-4 w-4" />
                         SMS Reminder
                       </Button>
                     )}
-                    {canManage && (
+                    {canCreateManualDue && (
                       <Button size="sm" variant="generate" className="gap-1.5" onClick={openManualDueDialog}>
                         <SquarePlus className="h-4 w-4" />
                         Create Due
@@ -1580,7 +1583,7 @@ export default function MembershipDetailPage() {
                                       {applyCreditDueId === d.id ? "Applying…" : "Apply Credit"}
                                     </Button>
                                   )}
-                                {canManage && d.status !== "paid" && (
+                                {canEditDue && d.status !== "paid" && !d.isSystemAdjustment && (
                                   <Button size="sm" variant="neutralOutline" className="h-7 text-xs gap-1" onClick={() => { setEditDueTarget(d); setEditDueAmount(String(Number(d.amountDue))); setEditDueReason(""); }}>
                                     <Pencil className="h-3 w-3" />
                                     Edit
@@ -1652,7 +1655,7 @@ export default function MembershipDetailPage() {
                                             {applyCreditDueId === d.id ? "Applying…" : "Apply Credit"}
                                           </Button>
                                         )}
-                                      {canManage && d.status !== "paid" && (
+                                      {canEditDue && d.status !== "paid" && !d.isSystemAdjustment && (
                                         <Button size="sm" variant="neutralOutline" className="h-7 w-7 p-0" onClick={() => { setEditDueTarget(d); setEditDueAmount(String(Number(d.amountDue))); setEditDueReason(""); }} title="Edit Due">
                                           <Pencil className="h-3 w-3" />
                                         </Button>

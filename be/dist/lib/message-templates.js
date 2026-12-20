@@ -189,6 +189,7 @@ async function queueTemplatedMessage(tx, input) {
             messageBody: body,
             estimatedSmsCount: estimateSmsSegments(body),
             deliveryEnabled: true,
+            nextAttemptAt: input.nextAttemptAt,
         },
     });
 }

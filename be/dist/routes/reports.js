@@ -264,6 +264,8 @@ async function getOutstandingBreakdownRows(orgId, filters) {
             ? Number.parseInt(filters.areaCode, 10)
             : null;
     const dueTypeId = typeof filters.dueTypeId === "string" && filters.dueTypeId ? filters.dueTypeId : null;
+    const membershipTypes = getStringFilterValues(filters, "membershipTypes", "membershipType")
+        .filter((value) => ["Resident", "NonResident", "Widow", "Widower"].includes(value));
     const dueTypeWhere = {
         organizationId: orgId,
         ...(dueTypeId ? { id: dueTypeId } : {}),
@@ -279,7 +281,12 @@ async function getOutstandingBreakdownRows(orgId, filters) {
         isSystemAdjustment: false,
         status: { in: ["pending", "partial", "overdue"] },
         ...(dueTypeId ? { dueTypeId } : {}),
-        ...(Number.isInteger(areaCode) ? { membership: { areaCode: areaCode } } : {}),
+        ...(Number.isInteger(areaCode) || membershipTypes.length > 0 ? {
+            membership: {
+                ...(Number.isInteger(areaCode) ? { areaCode: areaCode } : {}),
+                ...(membershipTypes.length > 0 ? { membershipType: { in: membershipTypes } } : {}),
+            },
+        } : {}),
     };
     const [dues, zones] = await Promise.all([
         prisma_js_1.prisma.paymentDue.findMany({

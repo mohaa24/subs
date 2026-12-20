@@ -39,9 +39,12 @@ paymentsRouter.use(enforceRoutePermissions((req) => {
   }
   if (path === "/generate-dues") return "GENERATE_MEMBER_DUES";
   if (path.endsWith("/apply-credit")) return "APPLY_MEMBER_CREDIT";
+  if (req.method === "POST" && path === "/dues") return "CREATE_MANUAL_DUE";
+  if (req.method === "PATCH" && /^\/dues\/[^/]+$/.test(path)) return "EDIT_DUE";
   if (path === "/dues" || path.startsWith("/dues/") || path === "/mark-overdue" || path.includes("rebalance-negative")) return "MANAGE_MEMBER_DUES";
   if (path.endsWith("/reverse")) return "REVERSE_MEMBER_PAYMENT";
-  if (path.includes("/sms") || path.startsWith("/reminder/")) return "SEND_MEMBER_MESSAGE";
+  if (path.startsWith("/reminder/")) return "SEND_SMS_REMINDER";
+  if (path.includes("/sms")) return "SEND_MEMBER_MESSAGE";
   return "RECEIVE_MEMBER_PAYMENT";
 }));
 
@@ -549,10 +552,6 @@ const createManualDueSchema = z.object({
 });
 
 paymentsRouter.post("/dues", async (req, res) => {
-  if (req.auth!.role !== "admin" && req.auth!.role !== "super_user") {
-    return res.status(403).json({ error: "Only admins can create manual dues" });
-  }
-
   const parsed = createManualDueSchema.safeParse(req.body);
   if (!parsed.success) {
     return res.status(400).json({ error: "Invalid input", details: parsed.error.flatten() });
@@ -1510,10 +1509,6 @@ paymentsRouter.post("/receipt/:paymentId/sms", async (req, res) => {
 });
 
 paymentsRouter.post("/reminder/:membershipId", async (req, res) => {
-  if (req.auth!.role !== "admin" && req.auth!.role !== "super_user") {
-    return res.status(403).json({ error: "Administrator access required" });
-  }
-
   const membership = await prisma.membership.findUnique({
     where: { id: req.params.membershipId },
     select: {
@@ -1706,17 +1701,13 @@ paymentsRouter.post("/:id/reverse", async (req, res) => {
   return res.json({ success: true, message: "Payment reversed" });
 });
 
-// Edit due amount (admin only)
+// Edit due amount (EDIT_DUE permission enforced by route middleware).
 const editDueSchema = z.object({
   amountDue: z.number().min(0, "Amount must be zero or greater"),
   reason: z.string().min(1, "Reason is required"),
 });
 
 paymentsRouter.patch("/dues/:id", async (req, res) => {
-  if (req.auth!.role !== "admin" && req.auth!.role !== "super_user") {
-    return res.status(403).json({ error: "Only admins can edit dues" });
-  }
-
   const parsed = editDueSchema.safeParse(req.body);
   if (!parsed.success)
     return res.status(400).json({ error: "Invalid input", details: parsed.error.flatten() });

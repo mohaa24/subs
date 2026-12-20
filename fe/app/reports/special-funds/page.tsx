@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useEffect, useMemo, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeftRight, BanknoteArrowDown, BanknoteArrowUp, Download, RefreshCw, WalletCards } from "lucide-react";
 import { Header } from "@/components/header";
@@ -28,25 +28,6 @@ function date(value?: string | null) { return value ? new Intl.DateTimeFormat("e
 function dateTime(value?: string | null) { return value ? new Intl.DateTimeFormat("en-GB", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", timeZone: "Asia/Colombo" }).format(new Date(value)) : "—"; }
 function money(value: number) { return `LKR ${value.toLocaleString("en-LK", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`; }
 function sectionTitle(section: Section) { return section === "collections" ? "Payments Received (Collections)" : section === "expenses" ? "Expenses" : "Transfers"; }
-
-function printPages(report: Report): PageBlock[][] {
-  const pages: PageBlock[][] = [[]];
-  let used = 0;
-  let limit = 5;
-  for (const section of ["collections", "expenses", "transfers"] as const) {
-    const rows = report[section];
-    let offset = 0;
-    while (offset < rows.length || offset === 0) {
-      if (used + 2 > limit) { pages.push([]); used = 0; limit = 12; }
-      const count = Math.min(rows.length - offset, limit - used - 1);
-      pages[pages.length - 1].push({ section, rows: rows.slice(offset, offset + count) });
-      used += count + 1;
-      offset += count;
-      if (rows.length === 0) break;
-    }
-  }
-  return pages;
-}
 
 export default function SpecialFundReportPage() { return <Suspense fallback={null}><SpecialFundReportContent /></Suspense>; }
 
@@ -83,7 +64,6 @@ function SpecialFundReportContent() {
     document.title = `${report.fund.name} Special Fund Report ${downloadedDate}`;
     window.print();
   }
-  const pages = useMemo(() => report ? printPages(report) : [], [report]);
   if (authLoading || !user) return null;
   return <div className="min-h-screen bg-slate-50/60"><Header />
     <main className="mx-auto max-w-[1600px] p-4 md:p-6 print:max-w-none print:p-0">
@@ -96,10 +76,35 @@ function SpecialFundReportContent() {
             <Button variant="outline" disabled={!report} onClick={printReport}><Download className="mr-2 h-4 w-4" />Print / PDF</Button></div></div>
         {error && <p className="mb-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
       </div>
-      {report ? <><div className="print:hidden"><ReportPage report={report} blocks={[{ section: "collections", rows: report.collections }, { section: "expenses", rows: report.expenses }, { section: "transfers", rows: report.transfers }]} index={0} total={1} /></div>
-        <div className="hidden print:block">{pages.map((blocks, index) => <ReportPage key={index} report={report} blocks={blocks} index={index} total={pages.length} />)}</div></> : !busy && !error ? <p className="rounded-xl border bg-white p-10 text-center text-sm text-slate-500 print:hidden">Select a fund to generate its report.</p> : null}
+      {report ? <ReportPage report={report} blocks={[{ section: "collections", rows: report.collections }, { section: "expenses", rows: report.expenses }, { section: "transfers", rows: report.transfers }]} index={0} total={1} /> : !busy && !error ? <p className="rounded-xl border bg-white p-10 text-center text-sm text-slate-500 print:hidden">Select a fund to generate its report.</p> : null}
     </main>
-    <style jsx global>{`@media print { @page { size:A4 landscape; margin:10mm; } html,body { background:#fff!important; print-color-adjust:exact; -webkit-print-color-adjust:exact; } .special-fund-sheet { min-height:188mm; break-after:page; page-break-after:always; border:0!important; border-radius:0!important; box-shadow:none!important; padding:0!important; display:flex; flex-direction:column; overflow:visible; font-size:9pt; line-height:1.3; } .special-fund-sheet:last-child { break-after:auto; page-break-after:auto; } .special-fund-sheet > .special-fund-header, .special-fund-sheet > .special-fund-footer { display:flex!important; } .special-fund-header h2 { font-size:17pt!important; line-height:1.1; } .special-fund-header p { font-size:8.5pt!important; } .special-fund-summary-grid { display:grid!important; grid-template-columns:repeat(4,minmax(0,1fr))!important; gap:2.5mm!important; } .special-fund-summary-grid > div { min-width:0; padding:2.5mm!important; } .special-fund-summary-grid p { font-size:13pt!important; line-height:1.15; white-space:nowrap; } .special-fund-summary-grid span { font-size:8pt!important; } .special-fund-sheet .report-table th { font-size:8pt; padding:4pt!important; } .special-fund-sheet .report-table td { font-size:8pt; padding:4pt!important; } .special-fund-footer { margin-top:auto!important; font-size:7.5pt!important; } .special-fund-sheet .report-table tr { break-inside:avoid; page-break-inside:avoid; } }`}</style>
+    <style jsx global>{`
+      @media print {
+        @page {
+          size: A4 landscape;
+          margin: 12mm 10mm 17mm;
+          @bottom-left { content: "Special Fund Report"; font-size: 7.5pt; color: #64748b; }
+          @bottom-center { content: "Powered by Civica"; font-size: 7.5pt; color: #64748b; }
+          @bottom-right { content: "Page " counter(page); font-size: 7.5pt; color: #64748b; }
+        }
+        html, body { background: #fff !important; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+        .special-fund-sheet { display: block; min-height: 0; overflow: visible; border: 0 !important; border-radius: 0 !important; box-shadow: none !important; padding: 0 !important; font-size: 9pt; line-height: 1.3; }
+        .special-fund-sheet > .special-fund-header { display: flex !important; }
+        .special-fund-sheet > .special-fund-footer { display: none !important; }
+        .special-fund-header h2 { font-size: 17pt !important; line-height: 1.1; }
+        .special-fund-header p { font-size: 8.5pt !important; }
+        .special-fund-summary-grid { display: grid !important; grid-template-columns: repeat(4, minmax(0, 1fr)) !important; gap: 2.5mm !important; }
+        .special-fund-summary-grid > div { min-width: 0; padding: 2.5mm !important; }
+        .special-fund-summary-grid p { font-size: 13pt !important; line-height: 1.15; white-space: nowrap; }
+        .special-fund-summary-grid span { font-size: 8pt !important; }
+        .special-fund-sheet .report-table th { font-size: 8pt; padding: 4pt !important; }
+        .special-fund-sheet .report-table td { font-size: 8pt; padding: 4pt !important; }
+        .special-fund-sheet .overflow-x-auto { overflow: visible !important; }
+        .special-fund-sheet .report-table tbody, .special-fund-sheet .report-table tr, .special-fund-sheet .report-table td { break-inside: avoid-page; page-break-inside: avoid; }
+        .special-fund-sheet .report-table thead { display: table-header-group; }
+        .special-fund-sheet h3 { break-after: avoid; page-break-after: avoid; }
+      }
+    `}</style>
   </div>;
 }
 
@@ -118,5 +123,5 @@ function ReportPage({ report, blocks, index, total }: { report: Report; blocks: 
 function Tile({ icon, label, value, tone }: { icon: React.ReactNode; label: string; value: number; tone: string }) { return <div className={`rounded-lg p-3 ${tone}`}><div className="flex items-center gap-2 text-xs font-semibold">{icon}<span>{label}</span></div><p className="mt-1 text-lg font-bold">{money(value)}</p></div>; }
 
 function ReportTable({ section, rows }: { section: Section; rows: FundTransaction[] }) {
-  return <div className="min-w-0"><h3 className="mb-1 rounded bg-teal-50 px-2 py-1 text-sm font-semibold text-teal-900">{sectionTitle(section)}</h3><div className="overflow-x-auto"><table className="report-table w-full table-fixed text-left text-xs"><thead className="bg-teal-900 text-white"><tr><th className="w-[12%] p-2">Date / Entered</th><th className="w-[21%] p-2">{section === "collections" ? "Member Details" : section === "expenses" ? "Expense Details" : "Transfer Details"}</th>{section !== "transfers" && <><th className="w-[11%] p-2">{section === "collections" ? "Receipt" : "Voucher"}</th><th className="w-[15%] p-2">Payment Method / Reference</th></>}<th className="w-[15%] p-2">Entered By</th><th className="w-[12%] p-2 text-right">Amount</th>{section !== "transfers" && <th className="w-[14%] p-2">Status / Reversal</th>}</tr></thead><tbody>{rows.length ? rows.map((row) => <tr key={row.id} className="border-b even:bg-slate-50"><td className="p-2 align-top"><strong>{date(row.transactionDate)}</strong><p className="text-slate-500">{dateTime(row.createdAt)}</p></td><td className="break-words p-2 align-top"><strong>{section === "collections" ? row.paidByName || "Unknown payer" : row.description || row.memo || (row.transactionType === "deficit_transfer" ? "Transfer into fund" : "Transfer out of fund")}</strong>{row.memberDetails && <p className="text-slate-500">{row.memberDetails}</p>}{section === "transfers" && row.memo && <p className="text-slate-500">{row.memo}</p>}</td>{section !== "transfers" && <><td className="break-all p-2 align-top">{row.receiptNumber || "—"}</td><td className="break-words p-2 align-top">{row.assetAccount?.name || "—"}<p className="text-slate-500">{row.reference || "—"}</p></td></>}<td className="break-all p-2 align-top">{row.enteredBy || "—"}</td><td className="p-2 text-right align-top font-semibold tabular-nums">{section === "transfers" && row.transactionType === "surplus_transfer" ? "−" : ""}{money(row.amount)}</td>{section !== "transfers" && <td className="break-words p-2 align-top">{row.reversedAt ? <><strong className="text-red-700">Reversed</strong><p>By {row.reversedBy?.email || "—"}</p><p>{dateTime(row.reversedAt)}</p><p>{row.reversalReason || "—"}</p></> : <span className="font-semibold text-emerald-700">Posted</span>}</td>}</tr>) : <tr><td colSpan={section === "transfers" ? 4 : 7} className="p-3 text-center text-slate-500">No transactions in this period.</td></tr>}</tbody></table></div></div>;
+  return <div className="min-w-0"><h3 className="mb-1 rounded bg-teal-50 px-2 py-1 text-sm font-semibold text-teal-900">{sectionTitle(section)}</h3><div className="overflow-x-auto"><table className="report-table w-full table-fixed text-left text-xs"><thead className="bg-teal-900 text-white"><tr><th className="w-[12%] p-2">Date / Entered</th><th className="w-[21%] p-2">{section === "collections" ? "Member Details" : section === "expenses" ? "Expense Details" : "Transfer Details"}</th>{section !== "transfers" && <><th className="w-[11%] p-2">{section === "collections" ? "Receipt" : "Voucher"}</th><th className="w-[15%] p-2">Payment Method / Reference</th></>}<th className="w-[15%] p-2">Entered By</th><th className="w-[12%] p-2 text-right">Amount</th>{section !== "transfers" && <th className="w-[14%] p-2">Status / Reversal</th>}</tr></thead>{rows.length ? rows.map((row, index) => <tbody key={row.id} className={index % 2 ? "bg-slate-50" : ""}><tr className="border-b"><td className="p-2 align-top"><strong>{date(row.transactionDate)}</strong><p className="text-slate-500">{dateTime(row.createdAt)}</p></td><td className="break-words p-2 align-top"><strong>{row.memberDisplayName || (section === "collections" ? row.paidByName || "Unknown payer" : row.description || row.memo || (row.transactionType === "deficit_transfer" ? "Transfer into fund" : "Transfer out of fund"))}</strong>{row.memberDetails && <p className="text-slate-500">{row.memberDetails}</p>}{section === "transfers" && row.memo && <p className="text-slate-500">{row.memo}</p>}</td>{section !== "transfers" && <><td className="break-all p-2 align-top">{row.receiptNumber || "—"}</td><td className="break-words p-2 align-top">{row.assetAccount?.name || "—"}<p className="text-slate-500">{row.reference || "—"}</p></td></>}<td className="break-all p-2 align-top">{row.enteredBy || "—"}</td><td className="p-2 text-right align-top font-semibold tabular-nums">{section === "transfers" && row.transactionType === "surplus_transfer" ? "−" : ""}{money(row.amount)}</td>{section !== "transfers" && <td className="break-words p-2 align-top">{row.reversedAt ? <><strong className="text-red-700">Reversed</strong><p>By {row.reversedBy?.email || "—"}</p><p>{dateTime(row.reversedAt)}</p><p>{row.reversalReason || "—"}</p></> : <span className="font-semibold text-emerald-700">Posted</span>}</td>}</tr></tbody>) : <tbody><tr><td colSpan={section === "transfers" ? 4 : 7} className="p-3 text-center text-slate-500">No transactions in this period.</td></tr></tbody>}</table></div></div>;
 }

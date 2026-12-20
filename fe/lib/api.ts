@@ -267,6 +267,7 @@ export interface PaymentDue {
   dueDate: string;
   period: string;
   isManual?: boolean;
+  isSystemAdjustment?: boolean;
   reason?: string | null;
   periodStart?: string | null;
   periodEnd?: string | null;
@@ -542,6 +543,7 @@ export interface FundTransaction {
   reversedBy?: { email: string } | null;
   reversalReason?: string | null;
   enteredBy?: string | null;
+  memberDisplayName?: string | null;
   memberDetails?: string | null;
   createdAt: string;
   assetAccount?: AccountingAccount | null;
@@ -609,6 +611,7 @@ export interface FundCollectionReceipt {
   organizationName: string;
   organizationReceiptLogoUrl?: string | null;
   fundName: string;
+  transactionType?: "collection" | "expense";
   paidByName: string;
   paidByPhone?: string | null;
   amount: number;
@@ -616,7 +619,7 @@ export interface FundCollectionReceipt {
   note?: string | null;
   collectedBy?: string | null;
   receiptTitle?: string;
-  nameLabel?: string;
+  counterpartyLabel?: string;
   amountLabel?: string;
 }
 
@@ -845,7 +848,6 @@ export interface AnnouncementGroup {
   description?: string | null;
   organizationId: string;
   createdAt: string;
-  memberCount?: number;
 }
 
 export interface Announcement {
@@ -854,17 +856,7 @@ export interface Announcement {
   organizationId: string;
   message: string;
   sentAt?: string | null;
-  status: "draft" | "scheduled" | "queued" | "sent" | "partially_failed" | "failed";
-  audience?: {
-    allMembers: boolean;
-    groupIds: string[];
-    membershipIds: string[];
-    excludedMembershipIds: string[];
-  } | null;
-  recipientCount?: number;
-  estimatedSmsCount?: number;
-  consumedSmsCount?: number;
-  sentBy?: { id: string; email: string } | null;
+  status: "draft" | "sent" | "failed";
   group?: { id: string; name: string } | null;
   createdAt: string;
 }

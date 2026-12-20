@@ -281,21 +281,27 @@ export default function FundDetailPage() {
     if (!fund) return;
     setSubmitting(true);
     try {
-      const transaction = await api<FundTransaction>(`/accounting/funds/${fund.id}/expenses`, {
+      const transaction = await api<FundTransaction & { receipt?: FundCollectionReceipt }>(`/accounting/funds/${fund.id}/expenses`, {
         method: "POST",
         body: JSON.stringify({
           amount: Number(expense.amount),
           transactionDate: expense.transactionDate,
           assetAccountId: expense.assetAccountId,
           description: expense.description,
+          paidByMembershipId: expense.paidToMembershipId || null,
           reference: expense.reference || null,
           memo: [expense.paidToPhone, expense.memo].filter(Boolean).join(" - ") || null,
         }),
       });
       setExpenseOpen(false);
       setExpense({ amount: "", transactionDate: todayString(), assetAccountId: defaultCashBankAccountId(), description: "", paidToPhone: "", paidToMembershipId: "", reference: "", memo: "" });
-      await loadFundDetails();
-      await openExpenseVoucher(transaction.id);
+      if (transaction.receipt) {
+        setCollectionReceipt(toFundReceiptData(transaction.receipt));
+        setReceiptOpen(true);
+      } else {
+        await openExpenseVoucher(transaction.id);
+      }
+      void loadFundDetails();
       toast({ title: "Expense added", description: "Restricted fund expense has been recorded." });
     } catch (err) {
       toast({ variant: "destructive", title: "Failed to add expense", description: err instanceof Error ? err.message : "Unable to add expense" });
@@ -753,6 +759,7 @@ function SummaryCard({
 }
 
 function toFundReceiptData(receipt: FundCollectionReceipt): PaymentReceiptData {
+  const isExpense = receipt.transactionType === "expense";
   return {
     paymentKind: "fund",
     organizationName: receipt.organizationName,
@@ -773,10 +780,10 @@ function toFundReceiptData(receipt: FundCollectionReceipt): PaymentReceiptData {
     note: receipt.note || null,
     collectedBy: receipt.collectedBy || undefined,
     memberQrValue: "",
-    receiptTitle: receipt.receiptTitle || "SPECIAL FUND RECEIPT",
+    receiptTitle: receipt.receiptTitle || (isExpense ? "SPECIAL FUND EXPENSE VOUCHER" : "SPECIAL FUND RECEIPT"),
     primaryLabel: "Fund",
-    nameLabel: receipt.nameLabel || "Paid By",
-    amountLabel: receipt.amountLabel || "Collected",
+    nameLabel: receipt.counterpartyLabel || (isExpense ? "Paid To" : "Paid By"),
+    amountLabel: receipt.amountLabel || (isExpense ? "Paid" : "Collected"),
     showBalanceAfterPayment: false,
     extraRows: receipt.paidByPhone ? [{ label: "Phone", value: receipt.paidByPhone }] : [],
   };
@@ -900,9 +907,9 @@ function FundActivityTable({
                           {row.reversedAt ? <><div className="border-t pt-2 text-xs font-semibold uppercase text-red-700">Reversal details</div><FundActivityDetail label="Reversed By" value={row.reversedBy?.email || "—"} /><FundActivityDetail label="Reversed Date" value={dateTimeLabel(row.reversedAt)} /><FundActivityDetail label="Reversal Reason" value={row.reversalReason || "—"} /></> : null}
                         </div>
                         <div className="flex flex-wrap gap-2 border-t px-3 py-3">
-                          {row.transactionType === "collection" && row.receiptNumber && onReceiptClick ? (
+                          {(row.transactionType === "collection" || row.transactionType === "expense") && row.receiptNumber && onReceiptClick ? (
                             <Button type="button" size="sm" variant="neutralOutline" onClick={() => onReceiptClick(row.id)}>
-                              <ReceiptText className="mr-2 h-4 w-4" />Receipt
+                              <ReceiptText className="mr-2 h-4 w-4" />{row.transactionType === "expense" ? "Expense Voucher" : "Receipt"}
                             </Button>
                           ) : null}
                           {row.transactionType === "expense" && row.receiptNumber && onVoucherClick ? <Button type="button" size="sm" variant="neutralOutline" onClick={() => onVoucherClick(row.id)}><ReceiptText className="mr-2 h-4 w-4" />Voucher</Button> : null}
